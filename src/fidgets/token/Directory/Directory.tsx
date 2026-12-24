@@ -747,6 +747,8 @@ const Directory: React.FC<
             if (ch.length === 0) continue;
       console.log("[Directory] CSV address batch (ENS)", ch.length);
             const records = await fetchEnsRecords(ch);
+            // Replaced by a newer fetch: don't overwrite its result
+            if (controller.signal.aborted) return;
             for (const rec of records) {
               const addr = rec.address.toLowerCase();
               const current = byKey.get(addr);
