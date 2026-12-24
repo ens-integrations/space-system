@@ -17,6 +17,7 @@ import {
   normalizeAddress as normalizeAddressUtil,
   parseSocialRecord,
 } from "@/common/data/api/token/utils";
+import { fetchEnsRecords } from "@/common/data/api/token/fetchEnsRecords";
 import {
   PaginationControls,
   DirectoryCardView,
@@ -739,41 +740,20 @@ const Directory: React.FC<
           }
         }
 
-        // Batched ENS resolution via enstate.rs
+        // Batched onchain ENS resolution
         try {
           const ensChunks = chunkArray(unique, 100);
           for (const ch of ensChunks) {
             if (ch.length === 0) continue;
-            const url = new URL("https://enstate.rs/bulk/a");
-            ch.forEach((a) => url.searchParams.append("addresses[]", a));
       console.log("[Directory] CSV address batch (ENS)", ch.length);
-            const res = await fetch(url.toString(), { signal: controller.signal });
-            if (!res.ok) continue;
-            const json = await res.json();
-            const records: any[] = Array.isArray(json?.response) ? json.response : [];
+            const records = await fetchEnsRecords(ch);
+            // Replaced by a newer fetch: don't overwrite its result
+            if (controller.signal.aborted) return;
             for (const rec of records) {
-              const addr = (rec?.address || "").toLowerCase();
-              if (!addr) continue;
+              const addr = rec.address.toLowerCase();
               const current = byKey.get(addr);
-              const ensName = rec?.name || null;
-              const ensAvatarUrl = rec?.avatar || null;
-              const recordsObj = rec?.records;
-              const parsedTwitter = parseSocialRecord(
-                recordsObj?.["com.twitter"] ??
-                  recordsObj?.twitter ??
-                  recordsObj?.["com.x"] ??
-                  recordsObj?.x,
-                "twitter",
-              );
-              const parsedGithub = parseSocialRecord(
-                recordsObj?.["com.github"] ?? recordsObj?.github,
-                "github",
-              );
-              const ensPrimaryAddress =
-                typeof rec?.chains?.eth === "string"
-                  ? rec.chains.eth.toLowerCase()
-                  : null;
-              const fallbackPrimaryAddress = ensPrimaryAddress ?? addr;
+              const parsedTwitter = parseSocialRecord(rec.twitter, "twitter");
+              const parsedGithub = parseSocialRecord(rec.github, "github");
               const merged =
                 current ??
                 ({
@@ -788,8 +768,8 @@ const Directory: React.FC<
                   lastTransferAt: null,
                   ensName: null,
                   ensAvatarUrl: null,
-                  primaryAddress: fallbackPrimaryAddress,
-                  etherscanUrl: buildEtherscanUrl(fallbackPrimaryAddress),
+                  primaryAddress: addr,
+                  etherscanUrl: buildEtherscanUrl(addr),
                   xHandle: null,
                   xUrl: null,
                   githubHandle: null,
@@ -797,16 +777,16 @@ const Directory: React.FC<
                 } as DirectoryMemberData);
 
               const resolvedPrimaryAddress =
-                merged.primaryAddress ?? fallbackPrimaryAddress ?? null;
+                merged.primaryAddress ?? addr;
 
               const next: DirectoryMemberData = {
                 ...merged,
-                ensName: merged.ensName ?? ensName ?? null,
-                ensAvatarUrl: merged.ensAvatarUrl ?? ensAvatarUrl ?? null,
+                ensName: merged.ensName ?? rec.name,
+                ensAvatarUrl: merged.ensAvatarUrl ?? rec.avatar,
                 primaryAddress: resolvedPrimaryAddress,
                 etherscanUrl:
                   merged.etherscanUrl ??
-                  buildEtherscanUrl(resolvedPrimaryAddress ?? addr),
+                  buildEtherscanUrl(resolvedPrimaryAddress),
                 xHandle: merged.xHandle ?? parsedTwitter?.handle ?? null,
                 xUrl: merged.xUrl ?? parsedTwitter?.url ?? null,
                 githubHandle: merged.githubHandle ?? parsedGithub?.handle ?? null,

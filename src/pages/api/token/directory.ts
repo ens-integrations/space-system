@@ -8,6 +8,7 @@ import requestHandler, {
 } from "@/common/data/api/requestHandler";
 import neynar from "@/common/data/api/neynar";
 import { extractWeb3BioSocials } from "@/common/data/api/token/enrichEns";
+import { fetchEnsRecords } from "@/common/data/api/token/fetchEnsRecords";
 import { fetchTokenData } from "@/common/lib/utils/fetchTokenData";
 import type { EtherScanChainName } from "@/constants/etherscanChainIds";
 import { ALCHEMY_API } from "@/constants/urls";
@@ -551,12 +552,10 @@ async function fetchMoralisTokenHolders(
 
 // web3.bio API supports max 30 addresses per batch
 const WEB3BIO_BATCH_SIZE = 30;
-// enstate.rs supports up to 50 addresses per batch (used as fallback)
-const ENSTATE_BATCH_SIZE = 50;
 
 /**
  * Fetches profile metadata for addresses using web3.bio API (primary)
- * with enstate.rs as fallback. Gracefully handles addresses without
+ * with an onchain ENS lookup as fallback. Gracefully handles addresses without
  * ENS names (returns null values).
  *
  * web3.bio returns richer data including social links and display names.
@@ -651,79 +650,38 @@ async function fetchEnsMetadata(
     console.error("Failed to fetch profile metadata from web3.bio", error);
   }
 
-  // Fallback: enstate.rs for addresses not resolved by web3.bio
+  // Fallback: onchain ENS lookup for addresses not resolved by web3.bio
   const unresolvedAddresses = uniqueAddresses.filter(
     (addr) => !metadata[addr]?.ensName,
   );
 
   if (unresolvedAddresses.length > 0) {
     try {
-      const batches = chunk(unresolvedAddresses, ENSTATE_BATCH_SIZE);
-      const batchResults = await Promise.allSettled(
-        batches.map(async (batch) => {
-          if (batch.length === 0) return [];
-          const url = new URL("https://enstate.rs/bulk/a");
-          for (const addr of batch) {
-            url.searchParams.append("addresses[]", addr);
+      const records = await fetchEnsRecords(unresolvedAddresses);
+      for (const record of records) {
+        const addr = normalizeAddress(record.address);
+        const partial = metadata[addr] ?? {};
+        partial.ensName = record.name;
+        partial.ensAvatarUrl ??= record.avatar;
+        partial.primaryAddress ??= addr;
+        if (!partial.twitterHandle) {
+          const parsedTwitter = parseSocialRecord(record.twitter, "twitter");
+          if (parsedTwitter) {
+            partial.twitterHandle = parsedTwitter.handle;
+            partial.twitterUrl = parsedTwitter.url;
           }
-          const response = await deps.fetchFn(url.toString(), {
-            signal: AbortSignal.timeout(5000), // 5 second timeout per batch
-          });
-          if (!response.ok) {
-            return [];
-          }
-          const json = await response.json();
-          return Array.isArray(json?.response) ? json.response : [];
-        }),
-      );
-
-      for (const result of batchResults) {
-        if (result.status !== "fulfilled") continue;
-        const records = result.value;
-        for (const record of records) {
-          const addr = normalizeAddress(record?.address || "");
-          if (!addr) continue;
-          const partial = metadata[addr] ?? {};
-          if (!partial.ensName && typeof record?.name === "string") {
-            partial.ensName = record.name;
-          }
-          if (!partial.ensAvatarUrl && typeof record?.avatar === "string") {
-            partial.ensAvatarUrl = record.avatar;
-          }
-          if (!partial.primaryAddress && typeof record?.chains?.eth === "string") {
-            partial.primaryAddress = normalizeAddress(record.chains.eth);
-          }
-          const ensRecords = record?.records;
-          if (ensRecords && typeof ensRecords === "object") {
-            if (!partial.twitterHandle) {
-              const parsedTwitter = parseSocialRecord(
-                ensRecords["com.twitter"] ??
-                  ensRecords["twitter"] ??
-                  ensRecords["com.x"] ??
-                  ensRecords["x"],
-                "twitter",
-              );
-              if (parsedTwitter) {
-                partial.twitterHandle = parsedTwitter.handle;
-                partial.twitterUrl = parsedTwitter.url;
-              }
-            }
-            if (!partial.githubHandle) {
-              const parsedGithub = parseSocialRecord(
-                ensRecords["com.github"] ?? ensRecords["github"],
-                "github",
-              );
-              if (parsedGithub) {
-                partial.githubHandle = parsedGithub.handle;
-                partial.githubUrl = parsedGithub.url;
-              }
-            }
-          }
-          metadata[addr] = partial;
         }
+        if (!partial.githubHandle) {
+          const parsedGithub = parseSocialRecord(record.github, "github");
+          if (parsedGithub) {
+            partial.githubHandle = parsedGithub.handle;
+            partial.githubUrl = parsedGithub.url;
+          }
+        }
+        metadata[addr] = partial;
       }
     } catch (error) {
-      console.error("Failed to fetch ENS metadata from enstate.rs (fallback)", error);
+      console.error("Failed to fetch ENS metadata onchain (fallback)", error);
     }
   }
 
