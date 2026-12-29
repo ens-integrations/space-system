@@ -5,5 +5,6 @@ import { mainnetHttp } from "./alchemyChainUrls";
 export const mainnetChainClient = createPublicClient({
   chain: mainnet,
   transport: mainnetHttp,
-  batch: { multicall: { batchSize: 4096 } },
+  // Calldata bytes per multicall: large batches keep the request count, and so rate limiting, low
+  batch: { multicall: { batchSize: 16384 } },
 });

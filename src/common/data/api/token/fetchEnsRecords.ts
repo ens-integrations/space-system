@@ -1,4 +1,4 @@
-import { normalize } from "viem/ens";
+import { normalize, parseAvatarRecord } from "viem/ens";
 import { mainnetChainClient } from "@/constants/mainnetChainClient";
 import { isAddress } from "./utils";
 
@@ -27,14 +27,15 @@ async function withTimeout<T>(lookup: Promise<T>): Promise<T> {
   }
 }
 
-const getText = (name: string, key: string) =>
-  withTimeout(mainnetChainClient.getEnsText({ name, key })).catch(() => null);
+const orNull = <T>(lookup: Promise<T>) => withTimeout(lookup).catch(() => null);
+
+const getText = (name: string, key: string) => mainnetChainClient.getEnsText({ name, key });
 
 async function getAvatar(name: string): Promise<string | null> {
   const avatar = await getText(name, "avatar");
   if (!avatar || /^(https?|data):/i.test(avatar)) return avatar;
   // ipfs://, ar:// and NFT (eip155:) avatars need resolving to an image URL
-  return withTimeout(mainnetChainClient.getEnsAvatar({ name })).catch(() => null);
+  return parseAvatarRecord(mainnetChainClient, { record: avatar });
 }
 
 async function fetchEnsRecord(address: string): Promise<EnsRecord | null> {
@@ -42,9 +43,9 @@ async function fetchEnsRecord(address: string): Promise<EnsRecord | null> {
   if (!name || normalize(name) !== name) return null;
 
   const [avatar, twitter, github] = await Promise.all([
-    getAvatar(name),
-    getText(name, "com.twitter"),
-    getText(name, "com.github"),
+    orNull(getAvatar(name)),
+    orNull(getText(name, "com.twitter")),
+    orNull(getText(name, "com.github")),
   ]);
   return { address, name, avatar, twitter, github };
 }
@@ -61,7 +62,9 @@ export async function fetchEnsRecords(addresses: string[]): Promise<EnsRecord[]>
 
   const failed = results.filter((result) => result.status === "rejected");
   if (failed.length > 0) {
-    console.error(`ENS lookup failed for ${failed.length} of ${validAddresses.length} addresses`, failed[0].reason);
+    // viem puts the RPC URL and the whole multicall at the end of its message
+    const reason = String(failed[0].reason).split("\nURL:")[0];
+    console.error(`ENS lookup failed for ${failed.length} of ${validAddresses.length} addresses: ${reason}`);
   }
 
   return results.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []));
