@@ -742,7 +742,8 @@ const Directory: React.FC<
 
         // Batched onchain ENS resolution
         try {
-          const ensChunks = chunkArray(unique, 100);
+          // One large group shares multicalls and waits for a slow lookup only once
+          const ensChunks = chunkArray(unique, 1000);
           for (const ch of ensChunks) {
             if (ch.length === 0) continue;
       console.log("[Directory] CSV address batch (ENS)", ch.length);
