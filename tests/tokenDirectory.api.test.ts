@@ -1,13 +1,19 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 import { fetchDirectoryData } from "@/pages/api/token/directory";
+import { fetchEnsRecords } from "@/common/data/api/token/fetchEnsRecords";
 import { fetchTokenData } from "@/common/lib/utils/fetchTokenData";
 
 vi.mock("@/common/lib/utils/fetchTokenData", () => ({
   fetchTokenData: vi.fn(async () => ({ decimals: 0 })),
 }));
 
+vi.mock("@/common/data/api/token/fetchEnsRecords", () => ({
+  fetchEnsRecords: vi.fn(),
+}));
+
 const mockedFetchTokenData = vi.mocked(fetchTokenData);
+const mockedFetchEnsRecords = vi.mocked(fetchEnsRecords);
 
 describe("token directory API", () => {
   beforeEach(() => {
@@ -15,6 +21,7 @@ describe("token directory API", () => {
     process.env.MORALIS_API_KEY = "test-moralis-key";
     process.env.NEYNAR_API_KEY = "test-neynar-key";
     vi.resetAllMocks();
+    mockedFetchEnsRecords.mockResolvedValue([]);
   });
 
   it("aggregates NFT owners with neynar profiles", async () => {
@@ -44,14 +51,6 @@ describe("token directory API", () => {
           ok: true,
           status: 200,
           json: async () => [],
-        } as any;
-      }
-      // enstate.rs fallback
-      if (url.startsWith("https://enstate.rs")) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ response: [] }),
         } as any;
       }
       throw new Error(`Unexpected fetch call: ${url}`);
@@ -84,8 +83,8 @@ describe("token directory API", () => {
       },
     );
 
-    // 3 calls: moralis, web3.bio, enstate.rs fallback
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // 2 calls: moralis, web3.bio
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     const [moralisCall] = fetchMock.mock.calls;
     expect(moralisCall[0]).toContain(
       "https://deep-index.moralis.io/api/v2.2/erc20/0x000000000000000000000000000000000000ABCD/owners",
@@ -182,16 +181,18 @@ describe("token directory API", () => {
           ],
         } as any;
       }
-      // enstate.rs fallback for addresses not resolved by web3.bio
-      if (url.startsWith("https://enstate.rs")) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ response: [] }),
-        } as any;
-      }
       throw new Error(`Unexpected fetch call: ${url}`);
     });
+
+    mockedFetchEnsRecords.mockResolvedValue([
+      {
+        address: "0x000000000000000000000000000000000000bbbb",
+        name: "fallback.eth",
+        avatar: "https://example.com/fallback.png",
+        twitter: "@fallback",
+        github: "https://github.com/fallback-gh",
+      },
+    ]);
 
     const neynarMock = {
       fetchBulkUsersByEthOrSolAddress: vi.fn().mockResolvedValue({}),
@@ -210,8 +211,13 @@ describe("token directory API", () => {
       },
     );
 
-    // 4 calls: 2 alchemy, 1 web3.bio, 1 enstate.rs fallback
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // 3 calls: 2 alchemy, 1 web3.bio
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // Only the address web3.bio did not resolve goes to the onchain fallback
+    expect(mockedFetchEnsRecords).toHaveBeenCalledTimes(1);
+    expect(mockedFetchEnsRecords).toHaveBeenCalledWith([
+      "0x000000000000000000000000000000000000bbbb",
+    ]);
     const alchemyCalls = fetchMock.mock.calls.filter(([url]) =>
       (typeof url === "string" ? url : url.toString()).includes("alchemy.com"),
     );
@@ -222,20 +228,22 @@ describe("token directory API", () => {
     expect((alchemyCalls[1][0] as string).toLowerCase()).toContain("pagekey=next-page");
 
     expect(result.members).toHaveLength(2);
-    // ENS data comes from web3.bio mock; enstate.rs fallback returns empty
+    // ENS data comes from web3.bio mock, then from the onchain fallback
     expect(result.members[0]).toMatchObject({
       address: "0x000000000000000000000000000000000000aaaa",
       balanceRaw: "2",
       balanceFormatted: "2",
       ensName: "example.eth",
-      ensAvatarUrl: null, // No avatar from enstate.rs mock response
+      ensAvatarUrl: null,
     });
     expect(result.members[1]).toMatchObject({
       address: "0x000000000000000000000000000000000000bbbb",
       balanceRaw: "1",
       balanceFormatted: "1",
-      ensName: null,
-      ensAvatarUrl: null,
+      ensName: "fallback.eth",
+      ensAvatarUrl: "https://example.com/fallback.png",
+      xHandle: "fallback",
+      githubHandle: "fallback-gh",
     });
     expect(result.tokenSymbol).toBe("NFTEST");
     expect(mockedFetchTokenData).not.toHaveBeenCalled();
@@ -284,14 +292,6 @@ describe("token directory API", () => {
               avatar: null,
             },
           ],
-        } as any;
-      }
-      // enstate.rs fallback for addresses not resolved by web3.bio
-      if (url.startsWith("https://enstate.rs")) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({ response: [] }),
         } as any;
       }
       throw new Error(`Unexpected fetch call: ${url}`);
